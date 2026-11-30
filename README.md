@@ -40,6 +40,7 @@ with decision variables $x \in \mathbb{R}^n$, and data matrices $Q \succeq 0$, $
 * __Single Precision__: Runs in `f32`, allowing for larger batch sizes and higher throughput.
 * __Batchable__: Solves and differentiates lots of QPs in parallel with shared structure.
 * __Infeasibility avoidance__: Avoids generating infeasible problems by solving an always-feasible "elastic" QP and providing informative gradients to encourage feasibility.
+* __Scale-aware stopping__: An opt-in stopping test (`tol_mode="scaled"`) judges convergence relative to the problem's own magnitudes, so badly scaled or `f32` problems converge without tuning `solver_tol`.
 
 
 ## Installation
@@ -51,6 +52,41 @@ To install directly from github using `pip`:
 * NVIDIA GPU (cuda 13): `pip install "qpax[cuda13]"`
 
 For further details, check [our documentation](https://qpax-solver.github.io/qpax/installation/).
+
+## Stopping test (`tol_mode`)
+
+`solve_qp`, `relax_qp` and `solve_qp_primal` accept a `tol_mode` argument that chooses how convergence is judged:
+
+* `"absolute"` (default): stop when the largest KKT residual is below `solver_tol`. This works well when the data is of order one.
+* `"scaled"`: judge each residual against the magnitudes in the problem itself, in the spirit of the QL/QLD active-set solver:
+  * **feasibility** per constraint, as a distance: $|g_i^T x + s_i - h_i| \le \text{tol} \cdot \|g_i\|$, plus an allowance for residuals lost in floating-point rounding;
+  * **stationarity** per component, relative to the terms $|Qx|$, $|q|$, $|A^Ty|$, $|G^Tz|$ that produce it;
+  * **complementarity**, active-set style: the summed forces of the inactive constraints must be negligible in every component. (In `relax_qp`, the distance to the target $s_i z_i = \kappa$ stays absolute, because `target_kappa` is itself absolute.)
+
+  None of these checks changes when a constraint row or the objective is rescaled.
+
+Use `"scaled"` when the data has large or mixed magnitudes (e.g. torque limits in the hundreds next to unit-scale costs), or in `f32`, where an absolute tolerance of `1e-5` can be smaller than the rounding error of the residuals themselves:
+
+```python
+import qpax
+
+x, s, z, y, converged, iters = qpax.solve_qp(Q, q, A, b, G, h, tol_mode="scaled")
+x = qpax.solve_qp_primal(Q, q, A, b, G, h, tol_mode="scaled")  # differentiable
+```
+
+The default stays `"absolute"`, so existing results do not change.
+
+**Example: whole-body control QPs.** QPs captured from a [Tasks](https://github.com/jrl-umi3218/Tasks) whole-body controller on the HRP-5P humanoid (53 joints; each QP has 91 variables, 18 equalities and 244 inequalities), solved one at a time on one core of an Intel Core Ultra 9 185H with the default `solver_tol=1e-5`:
+
+| | `tol_mode="absolute"` | `tol_mode="scaled"` |
+|---|---|---|
+| `solve_qp`, explicit `f64` | 0% converged (stops at `max_iter=100`), 18.8 ms | 100% converged, 10 iterations, 2.4 ms |
+| `solve_qp`, explicit `f32` | 0% converged, ~10 ms | 100% converged, 9 iterations, 1.2 ms (max 1.8 ms) |
+| `solve_qp`, implicit `f32` | ~2–4% converged, 52 ms | 100% converged, 16 iterations, 9.3 ms |
+| `solve_qp_primal` value + gradient, explicit `f64` | 7.2 ms | 3.7 ms |
+| `solve_qp_primal` value + gradient, explicit `f32` | 5.6 ms (`relax_qp` converges on 1%) | 1.8 ms (`relax_qp` converges on 100%) |
+
+Forward results are over 5000 QPs and gradient results over 100. In every case the solutions match the reference to the same accuracy in both modes; with `"absolute"` the solver simply never confirms it. On badly scaled synthetic problems, `f32` gradients at the default tolerance agree with `f64` to within a few percent; pass a smaller `solver_tol` (e.g. `1e-7`) if you need them tighter.
 
 ## CPU vs GPU performance
 
@@ -81,7 +117,7 @@ Because $Q = I$, each QP is the **Euclidean projection of a random point $p = -q
 
 ### What is timed
 
-- **qpax** (forward pass): `solve_qp` (`solver_tol=1e-5`, `max_iter=100`) followed by `relax_qp` (`target_kappa=1e-3`), `jit`-compiled and `vmap`-ed over the batch. The backward pass (gradient of $\sum x^\star$ with respect to $q$ through `solve_qp_primal`) took within ±20% of the forward time, usually within ±10%, so it is not listed separately. Run with `JAX_PLATFORMS=cpu` and `JAX_PLATFORMS=cuda`.
+- **qpax** (forward pass): `solve_qp` (`solver_tol=1e-5`, `max_iter=100`, default `tol_mode="absolute"`) followed by `relax_qp` (`target_kappa=1e-3`), `jit`-compiled and `vmap`-ed over the batch. The backward pass (gradient of $\sum x^\star$ with respect to $q$ through `solve_qp_primal`) took within ±20% of the forward time, usually within ±10%, so it is not listed separately. Run with `JAX_PLATFORMS=cpu` and `JAX_PLATFORMS=cuda`.
 - **OSQP** 1.1.3: `setup` + `solve` for each QP in turn, called from Python, with `eps_abs = eps_rel = 1e-5` and polishing on. CPU only, one thread.
 - **eigen-qld** ([jrl-umi3218/eigen-qld](https://github.com/jrl-umi3218/eigen-qld) at commit `2cd9592`, Fortran QL backend): `QLD::solve` for each QP in turn, called from a C++ program built with `-O3`, default accuracy (`eps = 1e-12`). CPU only, one thread.
 - Every number is the median of 3 timed runs after one warm-up run.
