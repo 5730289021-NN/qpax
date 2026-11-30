@@ -88,6 +88,8 @@ Because $Q = I$, each QP is the **Euclidean projection of a random point $p = -q
 
 Hardware: Intel Core Ultra 9 185H (CPU), NVIDIA RTX 4070 Laptop 8 GB, NVIDIA RTX 5080 16 GB. JAX 0.10.0, CUDA 13.
 
+To reproduce these numbers, follow [`benchmarks/baselines/README.md`](benchmarks/baselines/README.md).
+
 ### Results
 
 Wall time in ms for the whole batch. Each qpax cell is **CPU / RTX 4070 / RTX 5080 (GPU speedup over qpax on CPU for the 4070, 5080)**. OSQP and eigen-qld run on the CPU only. `e` = explicit backend, `i` = implicit backend; `32`/`64` = float32/float64.
