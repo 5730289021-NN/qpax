@@ -1,11 +1,14 @@
+import functools
+
 import jax
 import jax.numpy as jnp
 
+from qpax._convergence import check_tol_mode, relaxed_kkt_converged, row_norms
 from qpax._verbose import print_footer, print_header
 from qpax.explicit.pdip import _all_finite, factorize_kkt, ort_linesearch, solve_kkt_rhs
 
 
-def pdip_newton_step(inputs, verbose: bool = False):
+def pdip_newton_step(inputs, verbose: bool = False, tol_mode: str = "absolute"):
     """
     Algorithm 3 Relaxing a Quadratic Program
     """
@@ -36,8 +39,24 @@ def pdip_newton_step(inputs, verbose: bool = False):
     r4 = A @ x - b
 
     # check convergence
-    kkt_res = jnp.concatenate((r1, r2, r3, r4))
-    converged = jnp.where(jnp.linalg.norm(kkt_res, ord=jnp.inf) < solver_tol, 1, 0)
+    converged = relaxed_kkt_converged(
+        tol_mode,
+        solver_tol,
+        Q,
+        q,
+        A,
+        G,
+        x,
+        s,
+        z,
+        y,
+        r1,
+        r2,
+        r3,
+        r4,
+        row_norms(A),
+        row_norms(G),
+    )
 
     # calculate and take Newton step
     P_inv_vec, L_H, L_F = factorize_kkt(Q, G, A, s, z)
@@ -121,7 +140,14 @@ def relax_qp(
     return_bad_step=False,
     sigma: float = 0.125,  # noqa: ARG001 — accepted for API uniformity; explicit uses Mehrotra centering
     verbose: bool = False,
+    tol_mode: str = "absolute",
 ):
+    """Move a solve_qp solution onto the central path at ``target_kappa``.
+
+    ``tol_mode`` (``"absolute"`` default, or ``"scaled"``) selects the
+    stopping test; see ``qpax._convergence.relaxed_kkt_converged``.
+    """
+    check_tol_mode(tol_mode)
     # Floor the warm-start so Cholesky of H = Q + Gᵀ diag(z/s) G stays
     # well-conditioned in f32. A tight PDIP forward drives s,z below ε_f32
     # and max(z/s) past 1e7, beyond f32 Cholesky's reach. Flooring at √κ
@@ -175,10 +201,12 @@ def relax_qp(
         )
         outputs = init_inputs
         while relaxed_continuation_criteria(outputs):
-            outputs = pdip_newton_step(outputs, verbose=True)
+            outputs = pdip_newton_step(outputs, verbose=True, tol_mode=tol_mode)
     else:
         outputs = jax.lax.while_loop(
-            relaxed_continuation_criteria, pdip_newton_step, init_inputs
+            relaxed_continuation_criteria,
+            functools.partial(pdip_newton_step, tol_mode=tol_mode),
+            init_inputs,
         )
 
     x_rlx, s_rlx, z_rlx, y_rlx = outputs[6:10]

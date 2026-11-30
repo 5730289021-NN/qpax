@@ -1,6 +1,9 @@
+import functools
+
 import jax
 import jax.numpy as jnp
 
+from qpax._convergence import check_tol_mode, relaxed_kkt_converged, row_norms
 from qpax._verbose import print_footer, print_header
 
 from .pdip import (
@@ -11,7 +14,7 @@ from .pdip import (
 )
 
 
-def pdip_newton_step(inputs, verbose: bool = False):
+def pdip_newton_step(inputs, verbose: bool = False, tol_mode: str = "absolute"):
     """One relaxed Newton step for relaxed QP"""
     (
         Q,
@@ -45,9 +48,24 @@ def pdip_newton_step(inputs, verbose: bool = False):
     rz = z - retraction_map(v, kappa)
     rs = s - retraction_map(-v, kappa)
 
-    kkt_res = jnp.concatenate((rt, rc, ri, re))
-
-    converged = jnp.where(jnp.linalg.norm(kkt_res, ord=jnp.inf) < solver_tol, 1, 0)
+    converged = relaxed_kkt_converged(
+        tol_mode,
+        solver_tol,
+        Q,
+        q,
+        A,
+        G,
+        x,
+        s,
+        z,
+        y,
+        rt,
+        rc,
+        ri,
+        re,
+        row_norms(A),
+        row_norms(G),
+    )
     Bp_vec, Bn_vec, c_vec, L_J = factorize_implicit_kkt(Q, A, G, v, kappa)
 
     # TEST  ------------- STEP -------------
@@ -121,7 +139,14 @@ def relax_qp(
     max_iter=30,
     sigma: float = 0.125,
     verbose: bool = False,
+    tol_mode: str = "absolute",
 ):
+    """Move a solve_qp solution onto the central path at ``target_kappa``.
+
+    ``tol_mode`` (``"absolute"`` default, or ``"scaled"``) selects the
+    stopping test; see ``qpax._convergence.relaxed_kkt_converged``.
+    """
+    check_tol_mode(tol_mode)
     """Relaxed solve that also returns the factorization from the last Newton step."""
 
     def relaxed_continuation_criteria(inputs):
@@ -179,10 +204,12 @@ def relax_qp(
         )
         outputs = init_inputs
         while relaxed_continuation_criteria(outputs):
-            outputs = pdip_newton_step(outputs, verbose=True)
+            outputs = pdip_newton_step(outputs, verbose=True, tol_mode=tol_mode)
     else:
         outputs = jax.lax.while_loop(
-            relaxed_continuation_criteria, pdip_newton_step, init_inputs
+            relaxed_continuation_criteria,
+            functools.partial(pdip_newton_step, tol_mode=tol_mode),
+            init_inputs,
         )
 
     x_rlx, s_rlx, z_rlx, y_rlx = outputs[6:10]
