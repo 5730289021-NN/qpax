@@ -161,6 +161,15 @@ def remove_inf_constraints(G, h):
     return G2, h2, h_mask_is_inf
 
 
+def _kkt_converged(qp, x, s, z, y, tol):
+    """1 if the inf-norm of the KKT residual at (x, s, z, y) is below tol."""
+    Q, q, A, b, G, h = qp
+    kkt_res = jnp.concatenate(
+        (Q @ x + q + A.T @ y + G.T @ z, s * z, G @ x + s - h, A @ x - b)
+    )
+    return jnp.where(jnp.linalg.norm(kkt_res, ord=jnp.inf) < tol, 1, 0)
+
+
 def solve_qp(
     Q: jax.Array,
     q: jax.Array,
@@ -245,10 +254,10 @@ def solve_qp(
         r3 = G @ x + s - h
         r4 = A @ x - b
 
-        kkt_res = jnp.concatenate((r1, r2, r3, r4))
-        converged = jnp.where(
-            jnp.linalg.norm(kkt_res, ord=jnp.inf) < nonlocal_tol, 1, 0
-        )
+        # Test convergence on the unfloored iterate: with the floored s,z an
+        # active constraint keeps r3 >= sqrt(eps), so any tolerance below
+        # that (including the f32 default) could never be met.
+        converged = _kkt_converged(qp, x, s_prev, z_prev, y, nonlocal_tol)
 
         P_inv_vec, L_H, L_F = factorize_kkt(Q, G, A, s, z, ls)
         _, ds_a, dz_a, _ = solve_kkt_rhs(
@@ -416,10 +425,10 @@ def solve_qp_group_flags(
         r3 = G @ x + s - h
         r4 = A @ x - b
 
-        kkt_res = jnp.concatenate((r1, r2, r3, r4))
-        converged = jnp.where(
-            jnp.linalg.norm(kkt_res, ord=jnp.inf) < nonlocal_tol, 1, 0
-        )
+        # Test convergence on the unfloored iterate: with the floored s,z an
+        # active constraint keeps r3 >= sqrt(eps), so any tolerance below
+        # that (including the f32 default) could never be met.
+        converged = _kkt_converged(qp, x, s_prev, z_prev, y, nonlocal_tol)
 
         P_inv_vec, L_H, L_F = factorize_kkt(Q, G, A, s, z, ls)
         _, ds_a, dz_a, _ = solve_kkt_rhs(
