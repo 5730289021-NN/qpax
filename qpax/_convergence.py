@@ -40,6 +40,29 @@ def row_norms(M: jax.Array) -> jax.Array:
     return jnp.sqrt(jnp.sum(M * M, axis=1))
 
 
+def _scaled_feasibility_stationarity(
+    tol, Q, q, A, G, x, s, z, y, r_stat, r_ineq, r_eq, A_row_norms, G_row_norms, used
+):
+    """Scaled feasibility and stationarity checks; returns (ok, terms)."""
+    eps = jnp.finfo(x.dtype).eps
+    absG, absA = jnp.abs(G), jnp.abs(A)
+
+    # Feasibility: normalised violation, plus QL's allowance for residuals that
+    # are lost in rounding next to the magnitudes that produce them.
+    ineq_round = 8 * eps * (absG @ jnp.abs(x) + jnp.abs(G @ x - r_ineq) + jnp.abs(s))
+    ineq_ok = jnp.all(
+        jnp.where(used, jnp.abs(r_ineq) <= tol * G_row_norms + ineq_round, True)
+    )
+    eq_round = 8 * eps * (absA @ jnp.abs(x) + jnp.abs(A @ x - r_eq))
+    A_norm_safe = jnp.where(A_row_norms > 0, A_row_norms, 1.0)
+    eq_ok = jnp.all(jnp.abs(r_eq) <= tol * A_norm_safe + eq_round)
+
+    # Stationarity: each component relative to its own terms.
+    terms = jnp.abs(Q @ x) + jnp.abs(q) + jnp.abs(A.T @ y) + jnp.abs(G.T @ z)
+    stat_ok = jnp.all(jnp.abs(r_stat) <= tol * (1.0 + terms))
+    return ineq_ok & eq_ok & stat_ok, terms
+
+
 def kkt_converged(
     tol_mode: str,
     tol: float,
@@ -70,21 +93,24 @@ def kkt_converged(
 
     used = jnp.logical_not(ineq_inactive)
     eps = jnp.finfo(x.dtype).eps
-    absG, absA = jnp.abs(G), jnp.abs(A)
-
-    # Feasibility: normalised violation, plus QL's allowance for residuals that
-    # are lost in rounding next to the magnitudes that produce them.
-    ineq_round = 8 * eps * (absG @ jnp.abs(x) + jnp.abs(G @ x - r_ineq) + jnp.abs(s))
-    ineq_ok = jnp.all(
-        jnp.where(used, jnp.abs(r_ineq) <= tol * G_row_norms + ineq_round, True)
+    absG = jnp.abs(G)
+    feas_stat_ok, terms = _scaled_feasibility_stationarity(
+        tol,
+        Q,
+        q,
+        A,
+        G,
+        x,
+        s,
+        z,
+        y,
+        r_stat,
+        r_ineq,
+        r_eq,
+        A_row_norms,
+        G_row_norms,
+        used,
     )
-    eq_round = 8 * eps * (absA @ jnp.abs(x) + jnp.abs(A @ x - r_eq))
-    A_norm_safe = jnp.where(A_row_norms > 0, A_row_norms, 1.0)
-    eq_ok = jnp.all(jnp.abs(r_eq) <= tol * A_norm_safe + eq_round)
-
-    # Stationarity: each component relative to its own terms.
-    terms = jnp.abs(Q @ x) + jnp.abs(q) + jnp.abs(A.T @ y) + jnp.abs(G.T @ z)
-    stat_ok = jnp.all(jnp.abs(r_stat) <= tol * (1.0 + terms))
 
     # Complementarity, active-set style: a constraint is active when its slack
     # is a negligible distance. The forces of all other constraints, summed per
@@ -100,4 +126,56 @@ def kkt_converged(
     stray = absG.T @ z_stray
     comp_ok = jnp.all(stray <= tol * (1.0 + terms))
 
-    return jnp.where(ineq_ok & eq_ok & stat_ok & comp_ok, 1, 0)
+    return jnp.where(feas_stat_ok & comp_ok, 1, 0)
+
+
+def relaxed_kkt_converged(
+    tol_mode: str,
+    tol: float,
+    Q,
+    q,
+    A,
+    G,
+    x,
+    s,
+    z,
+    y,
+    r_stat,
+    r_comp,
+    r_ineq,
+    r_eq,
+    A_row_norms,
+    G_row_norms,
+) -> jax.Array:
+    """Stopping test for ``relax_qp``, whose complementarity target is
+    ``s_i z_i = target_kappa`` (``r_comp = s * z - target_kappa``).
+
+    ``"scaled"`` uses the scaled feasibility and stationarity checks of
+    :func:`kkt_converged`. ``target_kappa`` is an absolute quantity, so the
+    distance to it stays absolute: ``|s_i z_i - kappa| <= tol``.
+    """
+    if tol_mode == "absolute":
+        kkt_res = jnp.concatenate((r_stat, r_comp, r_ineq, r_eq))
+        return jnp.where(jnp.linalg.norm(kkt_res, ord=jnp.inf) < tol, 1, 0)
+
+    used = jnp.ones(G.shape[0], dtype=bool)
+    feas_stat_ok, _ = _scaled_feasibility_stationarity(
+        tol,
+        Q,
+        q,
+        A,
+        G,
+        x,
+        s,
+        z,
+        y,
+        r_stat,
+        r_ineq,
+        r_eq,
+        A_row_norms,
+        G_row_norms,
+        used,
+    )
+    eps = jnp.finfo(x.dtype).eps
+    comp_ok = jnp.all(jnp.abs(r_comp) <= tol + 8 * eps * jnp.abs(s * z))
+    return jnp.where(feas_stat_ok & comp_ok, 1, 0)

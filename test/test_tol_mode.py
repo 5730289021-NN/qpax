@@ -3,9 +3,11 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from qpax import solve_qp
+from qpax import solve_qp, solve_qp_primal
+from qpax.explicit.pdip_relaxed import relax_qp as relax_qp_e
+from qpax.implicit.pdip_relaxed import relax_qp as relax_qp_i
 
-from .misc_test_utils import check_kkt_conditions, generate_random_qp
+from .misc_test_utils import check_kkt_conditions, finite_difference, generate_random_qp
 
 jax.config.update("jax_enable_x64", True)
 
@@ -175,3 +177,120 @@ def test_unknown_tol_mode_raises():
     Q, q, A, b, G, h, *_ = generate_random_qp(4, 3, 1)
     with pytest.raises(ValueError, match="tol_mode"):
         solve_qp(Q, q, A, b, G, h, tol_mode="relative")
+
+
+# --------------------------------------------------------------- gradients
+def _loss(backend, tol_mode, max_iter=30):
+    def f(Q, q, A, b, G, h):
+        x = solve_qp_primal(
+            Q, q, A, b, G, h, backend=backend, tol_mode=tol_mode, max_iter=max_iter
+        )
+        return jnp.sum((x - 1.0) ** 2)
+
+    return f
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_primal_default_is_absolute(backend):
+    np.random.seed(3)
+    Q, q, A, b, G, h, *_ = generate_random_qp(12, 8, 3)
+    g_default = jax.grad(
+        lambda *a: jnp.sum((solve_qp_primal(*a, backend=backend) - 1.0) ** 2),
+        argnums=(0, 1, 2, 3, 4, 5),
+    )(Q, q, A, b, G, h)
+    g_abs = jax.grad(_loss(backend, "absolute"), argnums=(0, 1, 2, 3, 4, 5))(
+        Q, q, A, b, G, h
+    )
+    for a, c in zip(g_default, g_abs, strict=True):
+        np.testing.assert_array_equal(np.asarray(a), np.asarray(c))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_primal_scaled_matches_finite_differences(backend):
+    np.random.seed(3)
+    inputs = generate_random_qp(15, 10, 3)[:6]
+    f = jax.jit(_loss(backend, "scaled"))
+    grads = jax.jit(jax.grad(f, argnums=(0, 1, 2, 3, 4, 5)))(*inputs)
+    for i in range(6):
+
+        def f_i(X, _i=i):
+            return f(*(X if j == _i else v for j, v in enumerate(inputs)))
+
+        fd = finite_difference(f_i, inputs[i])
+        assert jnp.linalg.norm(grads[i] - fd) < 0.2 * jnp.linalg.norm(fd)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_primal_scaled_on_badly_scaled_problems(backend):
+    """Gradients from the scaled forward solve match the absolute-mode
+    gradients computed with a generous iteration cap."""
+    np.random.seed(2)
+    for k in range(5):
+        P = generate_random_qp(15, 10, 3)
+        Pb = _badly_scaled(*P[:6], seed=k)
+        g_scaled = jax.grad(_loss(backend, "scaled", 100), argnums=(1, 5))(*Pb)
+        g_ref = jax.grad(_loss(backend, "absolute", 200), argnums=(1, 5))(*Pb)
+        for a, c in zip(g_scaled, g_ref, strict=True):
+            assert jnp.linalg.norm(a - c) <= 1e-3 * (1 + jnp.linalg.norm(c))
+
+
+# ---------------------------------------------------------------- relax_qp
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_relax_default_is_absolute(backend):
+    relax = relax_qp_e if backend == "e" else relax_qp_i
+    np.random.seed(3)
+    P = generate_random_qp(12, 8, 3)[:6]
+    x, s, z, y, *_ = solve_qp(*P, backend=backend)
+    out_default = relax(*P, x, s, z, y)
+    out_abs = relax(*P, x, s, z, y, tol_mode="absolute")
+    for a, c in zip(out_default[:6], out_abs[:6], strict=True):
+        np.testing.assert_array_equal(np.asarray(a), np.asarray(c))
+
+
+def _f32_rounding_problem(k):
+    """Rows and objective scaled so that float32 rounding of the residuals
+    exceeds an absolute 1e-5 (as in whole-body control QPs)."""
+    np.random.seed(2 + k)
+    P = generate_random_qp(15, 10, 3)
+    return _badly_scaled(*P[:6], obj_scale=1e2, row_scale=1e1, seed=k)
+
+
+def test_relax_scaled_converges_in_f32():
+    for k in range(5):
+        QP = _f32_rounding_problem(k)
+        a64 = [jnp.asarray(v, jnp.float64) for v in QP]
+        a32 = [jnp.asarray(v, jnp.float32) for v in QP]
+        x, s, z, y, *_ = solve_qp(*a64, tol_mode="scaled", max_iter=100)
+        x_ref = relax_qp_e(*a64, x, s, z, y, max_iter=100)[0]
+        x, s, z, y, *_ = solve_qp(*a32, tol_mode="scaled", max_iter=100)
+        xr, _, _, _, conv, it = relax_qp_e(
+            *a32, x, s, z, y, max_iter=60, tol_mode="scaled"
+        )
+        assert conv == 1
+        assert it <= 10
+        rel = jnp.abs(xr.astype(jnp.float64) - x_ref).max() / jnp.abs(x_ref).max()
+        assert rel < 1e-5
+
+
+def test_primal_scaled_f32_gradients_match_f64():
+    """float32 gradients with the scaled test agree with float64 to a few
+    percent at the default tolerance, and to under 1% at solver_tol=1e-7
+    (relax_qp still converges there thanks to the rounding allowance)."""
+
+    def loss(tol):
+        def f(Q, q, A, b, G, h):
+            x = solve_qp_primal(
+                Q, q, A, b, G, h, tol_mode="scaled", solver_tol=tol, max_iter=100
+            )
+            return jnp.sum((x - 1.0) ** 2)
+
+        return f
+
+    for k in range(5):
+        QP = _f32_rounding_problem(k)
+        a64 = [jnp.asarray(v, jnp.float64) for v in QP]
+        a32 = [jnp.asarray(v, jnp.float32) for v in QP]
+        g64 = jax.grad(loss(1e-8), argnums=1)(*a64)
+        for tol, bound in ((1e-5, 5e-2), (1e-7, 1e-2)):
+            g32 = jax.grad(loss(tol), argnums=1)(*a32)
+            assert jnp.linalg.norm(g32 - g64) <= bound * jnp.linalg.norm(g64)
