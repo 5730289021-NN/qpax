@@ -9,6 +9,7 @@ import jax
 import jax.numpy as jnp
 import jax.scipy as jsp
 
+from qpax._convergence import check_tol_mode, kkt_converged, row_norms
 from qpax._verbose import print_footer, print_header
 
 
@@ -219,6 +220,7 @@ def solve_qp(
     linear_solver: LinearSolver = LinearSolver.CHOLESKY,
     sigma: float = 0.125,
     verbose: bool = False,
+    tol_mode: str = "absolute",
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, int, int]:
     """Solve a QP using a primal-dual interior point method.
 
@@ -230,6 +232,8 @@ def solve_qp(
         G: (p, n) inequality constraint matrix
         h: (p,) inequality constraint vector
         linear_solver: LinearSolver.CHOLESKY or LinearSolver.QR
+        tol_mode: ``"absolute"`` (default) or ``"scaled"``; see the explicit
+            backend's ``solve_qp`` and ``qpax._convergence``.
 
     Returns:
         x: (n,) optimal solution
@@ -239,6 +243,8 @@ def solve_qp(
         converged: int convergence flag
         pdip_iter: int number of iterations
     """
+
+    check_tol_mode(tol_mode)
 
     # make sure each matrix is 2D
     Q = jnp.atleast_2d(Q)
@@ -263,6 +269,7 @@ def solve_qp(
     )
     qp = QPData(Q, q, A, b, G, h)
     state = initialize(qp, linear_solver)
+    A_row_norms, G_row_norms = row_norms(A), row_norms(G)
 
     def _step(inputs):
         qp, st, converged, pdip_iter = inputs
@@ -279,8 +286,25 @@ def solve_qp(
         rz = z - retraction_map(v, kappa)
         rs = s - retraction_map(-v, kappa)
 
-        kkt_res = jnp.concatenate((rt, rc, ri, re))
-        converged = jnp.where(jnp.linalg.norm(kkt_res, ord=jnp.inf) < params.tol, 1, 0)
+        converged = kkt_converged(
+            tol_mode,
+            params.tol,
+            Q,
+            q,
+            A,
+            G,
+            x,
+            s,
+            z,
+            y,
+            rt,
+            rc,
+            ri,
+            re,
+            A_row_norms,
+            G_row_norms,
+            h_mask_is_inf,
+        )
 
         Bp_vec, Bn_vec, c_vec, L_J = factorize_implicit_kkt(Q, A, G, v, kappa)
 

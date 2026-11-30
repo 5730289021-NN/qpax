@@ -7,6 +7,7 @@ import jax
 import jax.numpy as jnp
 import jax.scipy as jsp
 
+from qpax._convergence import check_tol_mode, kkt_converged, row_norms
 from qpax._verbose import print_footer, print_header
 
 
@@ -174,6 +175,7 @@ def solve_qp(
     return_bad_step: bool = False,
     sigma: float = 0.125,  # noqa: ARG001 — accepted for API uniformity; explicit uses Mehrotra centering
     verbose: bool = False,
+    tol_mode: str = "absolute",
 ):
     """Solve a QP using a primal-dual interior point method.
 
@@ -185,6 +187,14 @@ def solve_qp(
         G: (p, n) inequality constraint matrix
         h: (p,) inequality constraint vector
         linear_solver: LinearSolver.CHOLESKY or LinearSolver.QR
+        tol_mode: ``"absolute"`` (default) stops when every KKT residual is
+            below ``solver_tol``. ``"scaled"`` measures each residual relative
+            to the problem's own magnitudes, in the spirit of QL/QLD
+            (row-normalised feasibility, per-component stationarity,
+            active-set style complementarity), so badly scaled problems
+            converge without tuning ``solver_tol``. In this mode the s, z
+            floor is applied in row-normalised units. See
+            ``qpax._convergence``.
 
     Returns:
         x: (n,) optimal solution
@@ -194,6 +204,7 @@ def solve_qp(
         converged: int convergence flag
         pdip_iter: int number of iterations
     """
+    check_tol_mode(tol_mode)
 
     # make sure each matrix is 2D
     Q = jnp.atleast_2d(Q)
@@ -223,6 +234,8 @@ def solve_qp(
 
     nonlocal_tol = params.tol
     ls = params.linear_solver
+    A_row_norms, G_row_norms = row_norms(A), row_norms(G)
+    G_norm_safe = jnp.where(G_row_norms > 0, G_row_norms, 1.0)
 
     def _step(inputs):
         qp, st, converged, pdip_iter, bad_step_seen = inputs
@@ -237,18 +250,63 @@ def solve_qp(
         # iterations; without this floor those iterations drive s,z below
         # f32 epsilon and produce NaN in the factorization.
         floor = jnp.sqrt(jnp.finfo(s.dtype).eps)
-        s = jnp.maximum(s, floor)
-        z = jnp.maximum(z, floor)
+        if tol_mode == "scaled":
+            # Same floor in row-normalised units (distance s/||g||, force
+            # z*||g||), so a small-norm row is not stuck above its tolerance.
+            s = jnp.maximum(s, floor * G_norm_safe)
+            z = jnp.maximum(z, floor / G_norm_safe)
+        else:
+            s = jnp.maximum(s, floor)
+            z = jnp.maximum(z, floor)
 
         r1 = Q @ x + q + A.T @ y + G.T @ z
         r2 = s * z
         r3 = G @ x + s - h
         r4 = A @ x - b
 
-        kkt_res = jnp.concatenate((r1, r2, r3, r4))
-        converged = jnp.where(
-            jnp.linalg.norm(kkt_res, ord=jnp.inf) < nonlocal_tol, 1, 0
-        )
+        if tol_mode == "scaled":
+            # Judge the stored iterate (s_prev, z_prev: before the floor), so
+            # floored values never inject phantom forces into the test; in f32
+            # the floor alone would exceed the tolerance on small components.
+            converged = kkt_converged(
+                tol_mode,
+                nonlocal_tol,
+                Q,
+                q,
+                A,
+                G,
+                x,
+                s_prev,
+                z_prev,
+                y,
+                Q @ x + q + A.T @ y + G.T @ z_prev,
+                s_prev * z_prev,
+                G @ x + s_prev - h,
+                r4,
+                A_row_norms,
+                G_row_norms,
+                h_mask_is_inf,
+            )
+        else:
+            converged = kkt_converged(
+                tol_mode,
+                nonlocal_tol,
+                Q,
+                q,
+                A,
+                G,
+                x,
+                s,
+                z,
+                y,
+                r1,
+                r2,
+                r3,
+                r4,
+                A_row_norms,
+                G_row_norms,
+                h_mask_is_inf,
+            )
 
         P_inv_vec, L_H, L_F = factorize_kkt(Q, G, A, s, z, ls)
         _, ds_a, dz_a, _ = solve_kkt_rhs(
