@@ -87,14 +87,17 @@ def _make_problem_bank(max_batch: int, dtype):
         )
 
     Q = jnp.broadcast_to(jnp.eye(NX, dtype=dtype), (max_batch, NX, NX))
-    A = jnp.zeros((max_batch, NEQ, NX), dtype=dtype)
-    b = jnp.zeros((max_batch, NEQ), dtype=dtype)
 
     q = -normal((max_batch, NX))
     z0 = jnp.full((max_batch, NX), INIT_POINT, dtype=dtype)
     G = uniform((max_batch, NCON, NX), minval=G_MIN, maxval=G_MAX)
     s0 = uniform((max_batch, NCON), minval=SLACK_MIN, maxval=SLACK_MAX)
     h = jnp.einsum("bij,bj->bi", G, z0) + s0
+
+    # Equalities pass through z0 (b = A z0), so z0 stays strictly feasible.
+    # Drawn last so the NEQ = 0 problems are unchanged.
+    A = normal((max_batch, NEQ, NX))
+    b = jnp.einsum("bij,bj->bi", A, z0)
 
     return {"Q": Q, "q": q, "A": A, "b": b, "G": G, "h": h}
 
