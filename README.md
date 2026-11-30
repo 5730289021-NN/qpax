@@ -54,25 +54,26 @@ For further details, check [our documentation](https://qpax-solver.github.io/qpa
 
 ## CPU vs GPU performance
 
-Forward pass (`solve_qp` + `relax_qp`) wall time from `benchmarks/benchmark_batch_forward_backward.py`, run once with `JAX_PLATFORMS=cpu` and once with `JAX_PLATFORMS=cuda`. The backward pass (gradient through `solve_qp_primal`) was within ~5% of the forward time in every case.
+Forward pass (`solve_qp` + `relax_qp`) wall time from `benchmarks/benchmark_batch_forward_backward.py`, run with `JAX_PLATFORMS=cpu` and with `JAX_PLATFORMS=cuda` on each GPU. The backward pass (gradient through `solve_qp_primal`) was within ~5% of the forward time in every case.
 
-Setup: NX=32, 64 inequality constraints, no equalities; median of 3 runs. CPU: Intel Core Ultra 9 185H. GPU: NVIDIA RTX 4070 Laptop (8 GB). JAX 0.10.0, CUDA 13.
+Setup: NX=32, 64 inequality constraints, no equalities; median of 3 runs. CPU: Intel Core Ultra 9 185H. GPUs: NVIDIA RTX 4070 Laptop (8 GB) and NVIDIA RTX 5080 (16 GB). JAX 0.10.0, CUDA 13.
 
-Each cell is CPU ms / GPU ms (GPU speedup):
+Each cell is CPU ms / RTX 4070 ms / RTX 5080 ms (speedup over CPU for 4070, 5080):
 
 | batch | e64 | i64 | i32 |
 |---:|---|---|---|
-| 1 | 0.70 / 4.9 (0.14x) | 1.3 / 7.0 (0.18x) | 1.2 / 5.0 (0.23x) |
-| 8 | 1.2 / 7.6 (0.16x) | 6.3 / 18.5 (0.34x) | 6.1 / 11.4 (0.53x) |
-| 64 | 14 / 8.5 (1.7x) | 33 / 24 (1.4x) | 27 / 11.5 (2.3x) |
-| 512 | 150 / 33 (4.5x) | 390 / 140 (2.8x) | 239 / 43 (5.6x) |
-| 4096 | 1363 / 225 (6.1x) | 3037 / 1087 (2.8x) | 2151 / 416 (5.2x) |
+| 1 | 0.70 / 4.95 / 2.82 (0.14x, 0.25x) | 1.28 / 6.97 / 5.57 (0.18x, 0.23x) | 1.16 / 5.04 / 4.05 (0.23x, 0.29x) |
+| 8 | 1.20 / 7.58 / 4.45 (0.16x, 0.27x) | 6.29 / 18.5 / 12.2 (0.34x, 0.52x) | 6.06 / 11.4 / 5.83 (0.53x, 1.0x) |
+| 64 | 14.0 / 8.51 / 4.75 (1.6x, 3.0x) | 33.4 / 23.8 / 13.9 (1.4x, 2.4x) | 26.8 / 11.5 / 7.09 (2.3x, 3.8x) |
+| 512 | 150 / 33.2 / 10.8 (4.5x, 13.9x) | 390 / 140 / 48.8 (2.8x, 8.0x) | 239 / 42.6 / 15.2 (5.6x, 15.7x) |
+| 4096 | 1363 / 225 / 65.5 (6.1x, 20.8x) | 3037 / 1087 / 309 (2.8x, 9.8x) | 2151 / 416 / 112 (5.2x, 19.1x) |
 
 `e` = explicit backend, `i` = implicit backend; `32`/`64` = float32/float64.
 
-- The GPU only pays off from around batch 64. Below that, a fixed per-iteration launch cost (~0.3 ms) makes a single solve about 5 ms on the GPU versus about 1 ms on the CPU.
-- float32 benefits most (`i32` is 5–6x faster at large batches). Laptop GPUs have low float64 throughput, so `i64` reaches only 2.8x.
-- `e32` is not shown: it converged on 0% of problems on both devices, using all 200 iterations on the GPU but stopping at about 105 on the CPU, so its timings are not comparable.
+- The GPU only pays off from around batch 64 (batch 8 for `i32` on the RTX 5080). Below that, a fixed per-iteration launch cost makes a single solve 3–7 ms on either GPU versus about 1 ms on the CPU.
+- At large batches the RTX 5080 is 3–4x faster than the RTX 4070, reaching about 20x over the CPU for `e64` and `i32`.
+- float32 benefits most from the GPU. Consumer GPUs have low float64 throughput, so `i64` tops out at 2.8x (RTX 4070) and 9.8x (RTX 5080).
+- `e32` is not shown: it converged on 0% of problems on every device, using all 200 iterations on both GPUs but stopping at about 105 on the CPU, so its timings are not comparable.
 
 ## Examples
 Browse the [quickstart examples](https://qpax-solver.github.io/qpax/quickstart/) in the documentation, and explore end-to-end applications in the [examples repository](https://github.com/qpax-solver/qpax-examples).
