@@ -38,7 +38,7 @@ def solve_qp(
         backend: ``"e"`` for the explicit predictor-corrector PDIP (default),
             ``"i"`` for the implicit retraction-manifold PDIP.
         **kwargs: forwarded to the selected backend (e.g. ``solver_tol``,
-            ``max_iter``, ``linear_solver``).
+            ``max_iter``, ``linear_solver``, ``tol_mode``).
 
     Returns:
         Tuple ``(x, s, z, y, converged, iters)``.

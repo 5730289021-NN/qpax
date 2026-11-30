@@ -43,7 +43,7 @@ def relax_qp(
         backend: ``"e"`` for the explicit backend (default), ``"i"`` for
             the implicit backend.
         **kwargs: forwarded to the selected backend (e.g. ``solver_tol``,
-            ``target_kappa``, ``max_iter``).
+            ``target_kappa``, ``max_iter``, ``tol_mode``).
 
     Returns:
         Tuple ``(x, s, z, y, converged, iters)`` of the refined solution.
