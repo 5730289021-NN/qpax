@@ -1,6 +1,6 @@
 # Reproducing the CPU vs GPU and baseline-solver results
 
-These scripts produce the numbers in the main README's **CPU vs GPU performance** section. Run every command from the repository root. Outputs go to `benchmarks/data/baselines/`, which git ignores.
+These scripts produce the numbers in section 1 of [TESTS.md](../../TESTS.md) (synthetic QPs: CPU vs GPU and baseline solvers). Run every command from the repository root. Outputs go to `benchmarks/data/baselines/`, which git ignores.
 
 | file | what it does |
 |---|---|
