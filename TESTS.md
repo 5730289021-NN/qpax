@@ -35,7 +35,7 @@ Because $Q = I$, each QP is the **Euclidean projection of a random point $p = -q
 
 ### What is timed
 
-- **qpax** (forward pass): `solve_qp` (`solver_tol=1e-5`, `max_iter=100`, `tol_mode="scaled"`) followed by `relax_qp` (`target_kappa=1e-3`, same `tol_mode`), `jit`-compiled and `vmap`-ed over the batch, in float32. Matmuls run at `jax.default_matmul_precision("highest")`: by default, NVIDIA GPUs compute float32 matmuls in TF32 (about 10 mantissa bits), and with TF32 only 68–75% of problems converged. The backward pass (gradient of $\sum x^\star$ with respect to $q$ through `solve_qp_primal`) took about the same time as the forward pass, so it is not listed separately. Run with `JAX_PLATFORMS=cuda`, and with `JAX_PLATFORMS=cpu` on one core like OSQP and eigen-qld: pinned with `taskset -c 2` (a P-core) and `XLA_FLAGS="--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1"` (run `e32s` in `benchmarks/benchmark_batch_forward_backward.py`).
+- **qpax**: `solve_qp` alone (`solver_tol=1e-5`, `max_iter=100`, `tol_mode="scaled"`), `jit`-compiled and `vmap`-ed over the batch, in float32. This is the time to get a solution, the same work OSQP and eigen-qld do. `relax_qp` and the backward pass, which are only needed for gradients, are not timed. Matmuls run at `jax.default_matmul_precision("highest")`: by default, NVIDIA GPUs compute float32 matmuls in TF32 (about 10 mantissa bits), and with TF32 only 68–75% of problems converged. Run with `JAX_PLATFORMS=cuda`, and with `JAX_PLATFORMS=cpu` on one core like OSQP and eigen-qld: pinned with `taskset -c 2` (a P-core) and `XLA_FLAGS="--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1"` (run `e32s` with `benchmarks/baselines/run_qpax.py`).
 - **OSQP** 1.1.3: `setup` + `solve` for each QP in turn, called from Python, with `eps_abs = eps_rel = 1e-5` and polishing on. CPU only, one thread.
 - **eigen-qld** ([jrl-umi3218/eigen-qld](https://github.com/jrl-umi3218/eigen-qld) at commit `2cd9592`, Fortran QL backend): `QLD::solve` for each QP in turn, called from a C++ program built with `-O3`, default accuracy (`eps = 1e-12`). CPU only, one thread.
 - Every number is the median of 3 timed runs after one warm-up run (11 for qpax on the CPU).
@@ -48,53 +48,52 @@ To reproduce these numbers, follow [`benchmarks/baselines/README.md`](benchmarks
 
 Wall time in ms for the whole batch. Each qpax cell is **CPU / RTX 4070 / RTX 5080 (GPU speedup over qpax on CPU for the 4070, 5080)**. OSQP and eigen-qld run on the CPU only. All three CPU solvers use one core.
 
-`qpax e32` is the explicit backend in float32 with `tol_mode="scaled"` and full-precision matmuls (see [What is timed](#what-is-timed)). It converged on 100% of problems at every batch size, on every device, with a median of 14 total iterations (`solve_qp` + `relax_qp`) and at most 24. Earlier results for `e64`, `i64` and `i32` with the default `tol_mode="absolute"` are in the [archive](#archive-qpax-e64-i64-i32-with-tol_modeabsolute).
+`qpax e32` is the explicit backend in float32 with `tol_mode="scaled"` and full-precision matmuls (see [What is timed](#what-is-timed)). It converged on 100% of problems at every batch size, on every device, with a median of 9 iterations and at most 20. Earlier results for `e64`, `i64` and `i32` with the default `tol_mode="absolute"` are in the [archive](#archive-qpax-e64-i64-i32-with-tol_modeabsolute).
 
 **0 equality constraints**
 
 | batch | qpax e32 | OSQP | eigen-qld |
 |---:|---|---:|---:|
-| 1 | 0.28 / 2.43 / 2.26 (0.11x, 0.12x) | 0.80 | 0.057 |
-| 8 | 0.91 / 3.26 / 2.10 (0.28x, 0.43x) | 5.42 | 0.45 |
-| 64 | 6.87 / 3.79 / 2.12 (1.8x, 3.2x) | 43.0 | 3.62 |
-| 512 | 74.0 / 7.82 / 2.99 (9.5x, 24.8x) | 344 | 30.0 |
-| 4096 | 1211 / 59.9 / 14.4 (20.2x, 84.1x) | 2740 | 245 |
+| 1 | 0.148 / 1.53 / 1.07 (0.10x, 0.14x) | 0.80 | 0.057 |
+| 8 | 0.653 / 2.12 / 1.43 (0.31x, 0.46x) | 5.42 | 0.45 |
+| 64 | 5.02 / 2.68 / 1.43 (1.9x, 3.5x) | 43.0 | 3.62 |
+| 512 | 51.7 / 4.74 / 1.88 (10.9x, 27.5x) | 344 | 30.0 |
+| 4096 | 901 / 47.1 / 10.9 (19.1x, 82.4x) | 2740 | 245 |
 
 **8 equality constraints**
 
 | batch | qpax e32 | OSQP | eigen-qld |
 |---:|---|---:|---:|
-| 1 | 0.26 / 4.92 / 2.88 (0.05x, 0.09x) | 0.80 | 0.065 |
-| 8 | 1.29 / 7.12 / 3.54 (0.18x, 0.37x) | 6.31 | 0.58 |
-| 64 | 10.8 / 8.05 / 3.99 (1.3x, 2.7x) | 53.0 | 4.64 |
-| 512 | 120 / 14.8 / 5.19 (8.1x, 23.2x) | 425 | 37.3 |
-| 4096 | 1758 / 90.3 / 23.6 (19.5x, 74.5x) | 3421 | 302 |
+| 1 | 0.195 / 3.09 / 2.01 (0.06x, 0.10x) | 0.80 | 0.065 |
+| 8 | 0.984 / 4.83 / 2.80 (0.20x, 0.35x) | 6.31 | 0.58 |
+| 64 | 7.97 / 5.54 / 2.76 (1.4x, 2.9x) | 53.0 | 4.64 |
+| 512 | 85.4 / 10.0 / 3.80 (8.5x, 22.5x) | 425 | 37.3 |
+| 4096 | 1361 / 72.2 / 17.8 (18.8x, 76.3x) | 3421 | 302 |
 
 **16 equality constraints**
 
 | batch | qpax e32 | OSQP | eigen-qld |
 |---:|---|---:|---:|
-| 1 | 0.26 / 4.45 / 2.49 (0.06x, 0.10x) | 0.96 | 0.069 |
-| 8 | 1.51 / 7.51 / 3.86 (0.20x, 0.39x) | 7.27 | 0.59 |
-| 64 | 14.2 / 9.76 / 4.79 (1.5x, 3.0x) | 65.5 | 5.25 |
-| 512 | 142 / 15.2 / 5.89 (9.3x, 24.2x) | 529 | 44.3 |
-| 4096 | 2337 / 121 / 32.6 (19.3x, 71.8x) | 4209 | 355 |
+| 1 | 0.194 / 2.85 / 2.00 (0.07x, 0.10x) | 0.96 | 0.069 |
+| 8 | 1.19 / 4.70 / 3.15 (0.25x, 0.38x) | 7.27 | 0.59 |
+| 64 | 11.6 / 6.78 / 3.89 (1.7x, 3.0x) | 65.5 | 5.25 |
+| 512 | 118 / 11.9 / 4.55 (9.9x, 25.9x) | 529 | 44.3 |
+| 4096 | 1952 / 95.7 / 26.3 (20.4x, 74.1x) | 4209 | 355 |
 
 ### Observations
 
-- **On the RTX 5080, qpax `e32` is faster than eigen-qld from batch 64** (2.12 vs 3.62 ms with no equalities, 3.99 vs 4.64 ms with 8, 4.79 vs 5.25 ms with 16), and 11–17x faster at batch 4096 (14.4 vs 245 ms, 23.6 vs 302 ms, 32.6 vs 355 ms).
-- **On the RTX 4070, it overtakes eigen-qld from batch 512** and is 2.9–4.1x faster at batch 4096.
-- **eigen-qld is the fastest option below batch 64 everywhere.** On one CPU core it is 2–7x faster than qpax at every batch size, and about 4–5x faster on a single QP (0.26–0.28 vs 0.057–0.069 ms). Part of that is `relax_qp`: `solve_qp` alone takes about 70% of the forward time (193 µs of 276 µs with 16 equalities), so it is about 3x slower than eigen-qld, the same gap as on the HRP-5P QPs in [section 2](#2-hrp-5p-whole-body-control-qps-tasks-compared-with-qld).
-- **The GPU beats one CPU core from batch 64.** Below that, a fixed per-iteration GPU launch cost makes a single solve take 2.3–4.9 ms on a GPU versus 0.26–0.28 ms on the CPU. From batch 512 the speedup is 8–20x (RTX 4070) and 23–84x (RTX 5080).
-- **qpax `e32` on one CPU core is 2–6x faster than OSQP** at every batch size; OSQP is about 11x slower than eigen-qld on these small dense problems.
-- **Equality constraints** make each iteration more expensive, not the solve longer: the median stays at 14 total iterations.
+- **On the RTX 5080, qpax `e32` is faster than eigen-qld from batch 64** (1.43 vs 3.62 ms with no equalities, 2.76 vs 4.64 ms with 8, 3.89 vs 5.25 ms with 16), and 13–22x faster at batch 4096 (10.9 vs 245 ms, 17.8 vs 302 ms, 26.3 vs 355 ms).
+- **On the RTX 4070, it overtakes eigen-qld from batch 64 with no equalities (2.68 vs 3.62 ms) and from batch 512 with 8 or 16,** and is 3.7–5.2x faster at batch 4096.
+- **eigen-qld is the fastest option below batch 64 everywhere.** On one CPU core it is 1.4–5.5x faster than qpax at every batch size, and about 2.6–3x faster on a single QP (0.057–0.069 vs 0.15–0.20 ms), close to the 3.3x gap on the HRP-5P QPs in [section 2](#2-hrp-5p-whole-body-control-qps-tasks-compared-with-qld).
+- **The GPU beats one CPU core from batch 64.** Below that, a fixed per-iteration GPU launch cost makes a single solve take 1.1–3.1 ms on a GPU versus 0.15–0.20 ms on the CPU. From batch 512 the speedup is 8.5–20x (RTX 4070) and 22–82x (RTX 5080).
+- **qpax `e32` on one CPU core is 2–9x faster than OSQP** at every batch size; OSQP is about 11x slower than eigen-qld on these small dense problems.
+- **Equality constraints** make each iteration more expensive, not the solve longer: the median stays at 9 iterations.
 
 Caveats for the comparison with OSQP and eigen-qld:
 
-- qpax's forward time includes `relax_qp`, an extra smoothing solve that produces informative gradients; OSQP and eigen-qld only solve the QP.
+- qpax times are `solve_qp` only. Getting gradients also needs `relax_qp`, an extra smoothing solve, and the backward pass; OSQP and eigen-qld do not provide gradients.
 - On the CPU, every solver ran on one core. Spreading the batch over the 16 CPU threads could cut any of their times by up to ~16x.
 - OSQP and eigen-qld agree with each other to within 1e-4. On the same float64 problems rounded to float32, qpax `e32` `solve_qp` solutions differ from eigen-qld by a median of 3–5e-5 and at most 3e-3 per problem, about the same as `e64` (median 7e-5, at most 2e-3), consistent with the `1e-5` stopping tolerance. On those rounded problems, 1 of 4096 did not converge with 0 and with 8 equalities.
-- qpax's backward pass took about the same time as its forward pass.
 
 ## 2. HRP-5P whole-body control QPs (Tasks), compared with QLD
 
@@ -158,7 +157,7 @@ The capture harness (Tasks + RBDyn, C++) and the per-step benchmark scripts were
 
 ## Archive: qpax e64, i64, i32 with `tol_mode="absolute"`
 
-These results predate `tol_mode="scaled"`. They use the same problems, hardware, OSQP and eigen-qld runs as [section 1](#1-synthetic-batched-qps-cpu-vs-gpu-and-baseline-solvers), with qpax at the default `tol_mode="absolute"` and default matmul precision. Unlike section 1, qpax on the CPU ran with XLA's default thread pool, not pinned, and with only 3 timed runs, so its batch-1 CPU times are noisy. `e` = explicit backend, `i` = implicit backend; `32`/`64` = float32/float64. Each qpax cell is **CPU / RTX 4070 / RTX 5080 (GPU speedup over qpax on CPU for the 4070, 5080)**, in ms for the whole batch.
+These results predate `tol_mode="scaled"`. They use the same problems, hardware, OSQP and eigen-qld runs as [section 1](#1-synthetic-batched-qps-cpu-vs-gpu-and-baseline-solvers), with qpax at the default `tol_mode="absolute"` and default matmul precision, and qpax's times include `relax_qp` after `solve_qp`. Unlike section 1, qpax on the CPU ran with XLA's default thread pool, not pinned, and with only 3 timed runs, so its batch-1 CPU times are noisy. `e` = explicit backend, `i` = implicit backend; `32`/`64` = float32/float64. Each qpax cell is **CPU / RTX 4070 / RTX 5080 (GPU speedup over qpax on CPU for the 4070, 5080)**, in ms for the whole batch.
 
 **0 equality constraints**
 
