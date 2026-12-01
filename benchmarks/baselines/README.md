@@ -17,10 +17,13 @@ pip install -e ".[cuda13]"   # or ".[cuda12]"; plain "." for CPU only
 pip install numpy matplotlib
 
 for neq in 0 8 16; do
-  JAX_PLATFORMS=cpu  python benchmarks/baselines/run_qpax.py --neq $neq
-  JAX_PLATFORMS=cuda python benchmarks/baselines/run_qpax.py --neq $neq
+  JAX_PLATFORMS=cpu XLA_FLAGS="--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1" \
+    taskset -c 2 python benchmarks/baselines/run_qpax.py --neq $neq --runs e32s --repeats 11
+  JAX_PLATFORMS=cuda python benchmarks/baselines/run_qpax.py --neq $neq --runs e32s
 done
 ```
+
+The CPU run is pinned to one core with XLA single-threaded, like OSQP and eigen-qld; pick a performance core for `taskset`.
 
 `run_qpax.py` times every enabled run in `RUNS` (in `benchmarks/benchmark_batch_forward_backward.py`). The table in TESTS.md is the `e32s` run (float32, `tol_mode="scaled"`, full-precision matmuls); time only that one with `--runs e32s`. The archived `e64`, `i64` and `i32` results are the runs of the same names.
 

@@ -33,12 +33,15 @@ def main():
         help="names of the runs in RUNS to time (default: all enabled)",
     )
     parser.add_argument(
+        "--repeats", type=int, default=3, help="timed runs per batch size"
+    )
+    parser.add_argument(
         "--out-dir", type=Path, default=BENCH_DIR / "data" / "baselines"
     )
     args = parser.parse_args()
 
     fb.NEQ = args.neq
-    fb.N_WARMUP, fb.N_REPEATS = 1, 3
+    fb.N_WARMUP, fb.N_REPEATS = 1, args.repeats
     batches = np.asarray(BATCH_SIZES, dtype=np.int32)
     device = jax.devices()[0]
 
