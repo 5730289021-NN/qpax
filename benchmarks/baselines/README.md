@@ -4,7 +4,7 @@ These scripts produce the numbers in section 1 of [TESTS.md](../../TESTS.md) (sy
 
 | file | what it does |
 |---|---|
-| `run_qpax.py` | qpax forward/backward timings at batch sizes 1, 8, 64, 512 and 4096, on the device `JAX_PLATFORMS` selects |
+| `run_qpax.py` | qpax `solve_qp` timings at batch sizes 1, 8, 64, 512 and 4096, on the device `JAX_PLATFORMS` selects (`--relax` adds `relax_qp` and the backward pass) |
 | `dump_problems.py` | saves the exact float64 problems (and qpax `e64` solutions) so the other solvers get identical QPs |
 | `bench_osqp.py` | OSQP timings: `setup` + `solve` per QP, one thread |
 | `bench_qld.cpp` + `CMakeLists.txt` | eigen-qld timings: `QLD::solve` per QP from C++, one thread |
@@ -25,9 +25,9 @@ done
 
 The CPU run is pinned to one core with XLA single-threaded, like OSQP and eigen-qld; pick a performance core for `taskset`.
 
-`run_qpax.py` times every enabled run in `RUNS` (in `benchmarks/benchmark_batch_forward_backward.py`). The table in TESTS.md is the `e32s` run (float32, `tol_mode="scaled"`, full-precision matmuls); time only that one with `--runs e32s`. The archived `e64`, `i64` and `i32` results are the runs of the same names.
+`run_qpax.py` times every enabled run in `RUNS` (in `benchmarks/benchmark_batch_forward_backward.py`). The table in TESTS.md is the `e32s` run (float32, `tol_mode="scaled"`, full-precision matmuls); time only that one with `--runs e32s`. The archived `e64`, `i64` and `i32` results are the runs of the same names, timed with `--relax`.
 
-On a machine with several GPUs, pick one with `CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=<index>`. The output file is named after the platform (`qpax_cpu_neq8.json`, `qpax_gpu_neq8.json`), so rename it before running on a second GPU.
+On a machine with several GPUs, pick one with `CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=<index>`. The output file is named after the platform (`qpax_cpu_neq8_e32s.json`, `qpax_gpu_neq8_e32s.json`), so rename it before running on a second GPU.
 
 ## 2. Shared problems for the baseline solvers
 

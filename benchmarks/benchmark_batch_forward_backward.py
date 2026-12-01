@@ -3,6 +3,9 @@
 Forward pass  = `solve_qp` followed by `relax_qp`.
 Backward pass = gradient through `solve_qp_primal`.
 
+With RELAX = False the forward pass is `solve_qp` alone and the backward
+pass is skipped: the time to get a solution, as OSQP and eigen-qld are timed.
+
 Backends:
   * "e" — explicit predictor-corrector PDIP
   * "i" — implicit retraction-manifold PDIP
@@ -43,6 +46,9 @@ SOLVER_TOL = 1e-5
 TARGET_KAPPA = 1e-3
 MAX_ITER = 100
 PRNG_KEY = 7
+
+# False: time `solve_qp` alone and skip the backward pass.
+RELAX = True
 
 INIT_POINT = 0.5
 G_MIN = -4.0
@@ -116,7 +122,7 @@ def _slice_problem(bank, batch_size: int):
     return {k: v[:batch_size] for k, v in bank.items()}
 
 
-def _build_forward_fn(backend: str, tol_mode: str = "absolute"):
+def _build_forward_fn(backend: str, tol_mode: str = "absolute", relax: bool = True):
     solve_qp, relax_qp, _ = BACKENDS[backend]
 
     def forward_one(Q, q, A, b, G, h):
@@ -131,6 +137,8 @@ def _build_forward_fn(backend: str, tol_mode: str = "absolute"):
             max_iter=MAX_ITER,
             tol_mode=tol_mode,
         )
+        if not relax:
+            return conv1, iters1, conv1, jnp.zeros_like(iters1)
         relax_out = relax_qp(
             Q,
             q,
@@ -204,11 +212,15 @@ def _benchmark_run_inner(run_cfg, batch_sizes):
     dtype = _dtype(bool(run_cfg["use_f64"]))
     problem_bank = _make_problem_bank(int(np.max(batch_sizes)), dtype)
     tol_mode = run_cfg.get("tol_mode", "absolute")
-    forward_fn = _build_forward_fn(run_cfg["backend"], tol_mode)
-    backward_fn = _build_backward_fn(run_cfg["backend"], tol_mode)
+    forward_fn = _build_forward_fn(run_cfg["backend"], tol_mode, RELAX)
+    backward_fn = _build_backward_fn(run_cfg["backend"], tol_mode) if RELAX else None
     results = _empty_results(len(batch_sizes))
 
-    print(f"=== {run_cfg['name']} (device={jax.devices()[0]}, dtype={dtype}) ===")
+    stages = "solve_qp + relax_qp" if RELAX else "solve_qp only"
+    print(
+        f"=== {run_cfg['name']} (device={jax.devices()[0]}, dtype={dtype}, "
+        f"{stages}) ==="
+    )
     for i, batch_size in enumerate(batch_sizes):
         bs = int(batch_size)
         batch = _slice_problem(problem_bank, bs)
@@ -216,15 +228,17 @@ def _benchmark_run_inner(run_cfg, batch_sizes):
 
         for _ in range(N_WARMUP):
             jax.block_until_ready(forward_fn(*args))
-            jax.block_until_ready(backward_fn(*args))
+            if backward_fn is not None:
+                jax.block_until_ready(backward_fn(*args))
 
         forward_samples, backward_samples = [], []
         forward_out = None
         for _ in range(N_REPEATS):
             sample_ms, forward_out = _time_call(forward_fn, *args)
             forward_samples.append(sample_ms)
-            sample_ms, _ = _time_call(backward_fn, *args)
-            backward_samples.append(sample_ms)
+            if backward_fn is not None:
+                sample_ms, _ = _time_call(backward_fn, *args)
+                backward_samples.append(sample_ms)
 
         solve_conv, solve_iters, relax_conv, relax_iters = forward_out
         total_iters = np.asarray(solve_iters + relax_iters)
@@ -234,7 +248,9 @@ def _benchmark_run_inner(run_cfg, batch_sizes):
         )
 
         results["forward_ms"][i] = float(np.median(forward_samples))
-        results["backward_ms"][i] = float(np.median(backward_samples))
+        results["backward_ms"][i] = (
+            float(np.median(backward_samples)) if backward_samples else np.nan
+        )
         results["median_total_iters"][i] = float(np.median(total_iters))
         results["max_total_iters"][i] = int(np.max(total_iters))
         results["converged_frac"][i] = float(np.mean(converged))
