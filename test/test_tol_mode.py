@@ -294,3 +294,32 @@ def test_primal_scaled_f32_gradients_match_f64():
         for tol, bound in ((1e-5, 5e-2), (1e-7, 1e-2)):
             g32 = jax.grad(loss(tol), argnums=1)(*a32)
             assert jnp.linalg.norm(g32 - g64) <= bound * jnp.linalg.norm(g64)
+
+
+def _projection_qps(seed, batch=512, nx=32, ns=64):
+    """Projections of random points onto random polytopes, as in the synthetic
+    benchmark: about 10 of 64 constraints active at the solution."""
+    rng = np.random.default_rng(seed)
+    Q = np.broadcast_to(np.eye(nx), (batch, nx, nx))
+    q = -rng.standard_normal((batch, nx))
+    G = rng.uniform(-4.0, 4.0, (batch, ns, nx))
+    h = G @ np.full(nx, 0.5) + rng.uniform(0.5, 1.5, (batch, ns))
+    A, b = np.zeros((batch, 0, nx)), np.zeros((batch, 0))
+    return [jnp.asarray(v, jnp.float32) for v in (Q, q, A, b, G, h)]
+
+
+def test_scaled_f32_stationarity_rounding_allowance():
+    """In float32, stationarity components whose terms nearly cancel stall
+    just above tol * (1 + |Qx| + |q| + |A'y| + |G'z|); the rounding allowance
+    over the uncancelled magnitudes lets every lane converge (without it, 2
+    of these 512 stall at max_iter and hold up the whole vmapped batch)."""
+    solve = jax.jit(
+        jax.vmap(
+            lambda *a: solve_qp(
+                *a, backend="e", solver_tol=1e-5, max_iter=100, tol_mode="scaled"
+            )
+        )
+    )
+    *_, converged, iters = solve(*_projection_qps(0))
+    assert jnp.all(converged == 1)
+    assert jnp.max(iters) <= 30

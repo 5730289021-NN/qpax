@@ -18,8 +18,12 @@ the test does not depend on how rows, the objective, or units are scaled:
   multipliers held at the explicit backend's ``sqrt(eps)`` floor (in
   row-normalised units) count as active and as zero respectively.
 
-Feasibility also gets QL's allowance for residuals lost in rounding next to
-the magnitudes that produce them (a few ``eps`` times ``|g||x| + |h| + s``).
+Feasibility and stationarity also get QL's allowance for residuals lost in
+rounding next to the magnitudes that produce them: a few ``eps`` times
+``|g||x| + |h| + s`` for a constraint row, and times
+``|Q||x| + |q| + |A|'|y| + |G|'|z|`` for a stationarity component. The
+magnitudes are summed before they cancel, so a component whose terms nearly
+cancel is not held to a tolerance its own rounding error exceeds.
 
 Every test is unchanged when a row of G or A, or the objective, is rescaled.
 """
@@ -57,9 +61,16 @@ def _scaled_feasibility_stationarity(
     A_norm_safe = jnp.where(A_row_norms > 0, A_row_norms, 1.0)
     eq_ok = jnp.all(jnp.abs(r_eq) <= tol * A_norm_safe + eq_round)
 
-    # Stationarity: each component relative to its own terms.
+    # Stationarity: each component relative to its own terms, plus the same
+    # rounding allowance, taken over the magnitudes summed before cancellation.
     terms = jnp.abs(Q @ x) + jnp.abs(q) + jnp.abs(A.T @ y) + jnp.abs(G.T @ z)
-    stat_ok = jnp.all(jnp.abs(r_stat) <= tol * (1.0 + terms))
+    z_used = jnp.where(used, jnp.abs(z), 0.0)
+    stat_round = (
+        8
+        * eps
+        * (jnp.abs(Q) @ jnp.abs(x) + jnp.abs(q) + absA.T @ jnp.abs(y) + absG.T @ z_used)
+    )
+    stat_ok = jnp.all(jnp.abs(r_stat) <= tol * (1.0 + terms) + stat_round)
     return ineq_ok & eq_ok & stat_ok, terms
 
 
