@@ -22,6 +22,8 @@ for neq in 0 8 16; do
 done
 ```
 
+`run_qpax.py` times every enabled run in `RUNS` (in `benchmarks/benchmark_batch_forward_backward.py`). The table in TESTS.md is the `e32s` run (float32, `tol_mode="scaled"`, full-precision matmuls); time only that one with `--runs e32s`. The archived `e64`, `i64` and `i32` results are the runs of the same names.
+
 On a machine with several GPUs, pick one with `CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=<index>`. The output file is named after the platform (`qpax_cpu_neq8.json`, `qpax_gpu_neq8.json`), so rename it before running on a second GPU.
 
 ## 2. Shared problems for the baseline solvers

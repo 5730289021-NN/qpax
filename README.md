@@ -60,7 +60,7 @@ For further details, check [our documentation](https://qpax-solver.github.io/qpa
 * `"absolute"` (default): stop when the largest KKT residual is below `solver_tol`. This works well when the data is of order one.
 * `"scaled"`: judge each residual against the magnitudes in the problem itself, in the spirit of the QL/QLD active-set solver:
   * **feasibility** per constraint, as a distance: $|g_i^T x + s_i - h_i| \le \text{tol} \cdot \|g_i\|$, plus an allowance for residuals lost in floating-point rounding;
-  * **stationarity** per component, relative to the terms $|Qx|$, $|q|$, $|A^Ty|$, $|G^Tz|$ that produce it;
+  * **stationarity** per component, relative to the terms $|Qx|$, $|q|$, $|A^Ty|$, $|G^Tz|$ that produce it, plus the same rounding allowance (taken over $|Q||x|$, $|A|^T|y|$, $|G|^T|z|$, the magnitudes before they cancel);
   * **complementarity**, active-set style: the summed forces of the inactive constraints must be negligible in every component. (In `relax_qp`, the distance to the target $s_i z_i = \kappa$ stays absolute, because `target_kappa` is itself absolute.)
 
   None of these checks changes when a constraint row or the objective is rescaled.
@@ -72,6 +72,13 @@ import qpax
 
 x, s, z, y, converged, iters = qpax.solve_qp(Q, q, A, b, G, h, tol_mode="scaled")
 x = qpax.solve_qp_primal(Q, q, A, b, G, h, tol_mode="scaled")  # differentiable
+```
+
+For `f32` on an NVIDIA GPU, also run at full matmul precision. By default, JAX computes `f32` matmuls there in TF32 (about 10 mantissa bits), which is too coarse for an interior-point solve to converge:
+
+```python
+with jax.default_matmul_precision("highest"):
+    x = jax.jit(jax.vmap(lambda *a: qpax.solve_qp_primal(*a, tol_mode="scaled")))(Q, q, A, b, G, h)
 ```
 
 The default stays `"absolute"`, so existing results do not change.

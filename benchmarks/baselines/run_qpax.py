@@ -27,6 +27,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--neq", type=int, default=0, help="number of equalities")
     parser.add_argument(
+        "--runs",
+        nargs="+",
+        default=None,
+        help="names of the runs in RUNS to time (default: all enabled)",
+    )
+    parser.add_argument(
         "--out-dir", type=Path, default=BENCH_DIR / "data" / "baselines"
     )
     args = parser.parse_args()
@@ -43,13 +49,16 @@ def main():
         "runs": {},
     }
     for cfg in fb.RUNS:
+        if args.runs is not None and cfg["name"] not in args.runs:
+            continue
         results = fb._benchmark_run(cfg, batches)
         out["runs"][cfg["name"]] = {
             k: np.asarray(v).tolist() for k, v in results.items()
         }
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    path = args.out_dir / f"qpax_{device.platform}_neq{fb.NEQ}.json"
+    tag = "" if args.runs is None else "_" + "_".join(args.runs)
+    path = args.out_dir / f"qpax_{device.platform}_neq{fb.NEQ}{tag}.json"
     path.write_text(json.dumps(out, indent=1))
     print(f"wrote {path}")
 

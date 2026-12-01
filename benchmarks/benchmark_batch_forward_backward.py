@@ -55,6 +55,16 @@ RUNS = (
     {"name": "e32", "backend": "e", "use_f64": False, "enabled": 1},
     {"name": "i64", "backend": "i", "use_f64": True, "enabled": 1},
     {"name": "i32", "backend": "i", "use_f64": False, "enabled": 1},
+    {
+        "name": "e32s",
+        "backend": "e",
+        "use_f64": False,
+        "tol_mode": "scaled",
+        # GPUs default to TF32 matmuls for float32 (about 10 mantissa bits),
+        # which a float32 interior-point solve cannot converge through.
+        "matmul_precision": "highest",
+        "enabled": 1,
+    },
 )
 
 SAVE_DATA = True
@@ -106,12 +116,20 @@ def _slice_problem(bank, batch_size: int):
     return {k: v[:batch_size] for k, v in bank.items()}
 
 
-def _build_forward_fn(backend: str):
+def _build_forward_fn(backend: str, tol_mode: str = "absolute"):
     solve_qp, relax_qp, _ = BACKENDS[backend]
 
     def forward_one(Q, q, A, b, G, h):
         x, s, z, y, conv1, iters1 = solve_qp(
-            Q, q, A, b, G, h, solver_tol=SOLVER_TOL, max_iter=MAX_ITER
+            Q,
+            q,
+            A,
+            b,
+            G,
+            h,
+            solver_tol=SOLVER_TOL,
+            max_iter=MAX_ITER,
+            tol_mode=tol_mode,
         )
         relax_out = relax_qp(
             Q,
@@ -127,6 +145,7 @@ def _build_forward_fn(backend: str):
             solver_tol=SOLVER_TOL,
             target_kappa=TARGET_KAPPA,
             max_iter=MAX_ITER,
+            tol_mode=tol_mode,
         )
         conv2, iters2 = relax_out[-2:]
         return conv1, iters1, conv2, iters2
@@ -134,7 +153,7 @@ def _build_forward_fn(backend: str):
     return jax.jit(jax.vmap(forward_one))
 
 
-def _build_backward_fn(backend: str):
+def _build_backward_fn(backend: str, tol_mode: str = "absolute"):
     _, _, solve_qp_primal = BACKENDS[backend]
 
     def loss_fn(Q, q, A, b, G, h):
@@ -149,6 +168,7 @@ def _build_backward_fn(backend: str):
                 solver_tol=SOLVER_TOL,
                 target_kappa=TARGET_KAPPA,
                 max_iter=MAX_ITER,
+                tol_mode=tol_mode,
             )
         )(Q, q, A, b, G, h)
         return jnp.sum(x)
@@ -176,10 +196,16 @@ def _empty_results(n_batch_sizes: int):
 
 
 def _benchmark_run(run_cfg, batch_sizes):
+    with jax.default_matmul_precision(run_cfg.get("matmul_precision")):
+        return _benchmark_run_inner(run_cfg, batch_sizes)
+
+
+def _benchmark_run_inner(run_cfg, batch_sizes):
     dtype = _dtype(bool(run_cfg["use_f64"]))
     problem_bank = _make_problem_bank(int(np.max(batch_sizes)), dtype)
-    forward_fn = _build_forward_fn(run_cfg["backend"])
-    backward_fn = _build_backward_fn(run_cfg["backend"])
+    tol_mode = run_cfg.get("tol_mode", "absolute")
+    forward_fn = _build_forward_fn(run_cfg["backend"], tol_mode)
+    backward_fn = _build_backward_fn(run_cfg["backend"], tol_mode)
     results = _empty_results(len(batch_sizes))
 
     print(f"=== {run_cfg['name']} (device={jax.devices()[0]}, dtype={dtype}) ===")
