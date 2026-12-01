@@ -109,6 +109,36 @@ These QPs come from a real controller rather than a random generator, and are so
 * **Timing:** every solver solves the 5000 QPs in order, one per step, pinned to one performance core of an Intel Core Ultra 9 185H. Each time is the median of 3 passes for that step (1 pass for the qpax `i64`/`i32` "scaled" rows), and XLA is limited to one thread. Times are per QP, in µs.
 * **Accuracy:** the largest difference in the 59 accelerations from Tasks' own solution, over all 5000 steps. Tasks itself solves with QLD at `eps = 1e-6`, so every solver, including QLD re-solving the same QP, differs from it by about 2.5e-4. The contact-force split, which is nearly free in the cost (weight 1e-4), is not compared.
 
+### The problem being solved
+
+At every control step Tasks solves one QP for the generalized acceleration $\dot\alpha \in \mathbb{R}^{59}$ (6 for the free-floating base, 53 for the joints) and the contact-force generator weights $\lambda \in \mathbb{R}^{32}$ (2 feet $\times$ 4 sole corners $\times$ 4 friction-cone generators), so $x = (\dot\alpha, \lambda) \in \mathbb{R}^{91}$. Here $q$ and $\alpha$ are the robot's current configuration and velocity, $\alpha_j, q_j$ their 53 joint components, and $\Delta t = 2$ ms:
+
+$$
+\begin{align*}
+\underset{\dot\alpha,\ \lambda}{\text{minimize}} & \quad \sum_{k} \frac{w_k}{2} \left\| J_k \dot\alpha - a_k^\star \right\|^2 + \frac{\epsilon}{2} \|\lambda\|^2 \\
+\text{s.t.} & \quad J_c \dot\alpha = -\dot J_c \alpha - \tfrac{1}{\Delta t} J_c \alpha \\
+& \quad \tau_{\min} \le M(q)\,\dot\alpha + N(q, \alpha) - J_\lambda(q)^T \lambda \le \tau_{\max} \\
+& \quad \dot\alpha_{j,\min} \le \dot\alpha_j \le \dot\alpha_{j,\max} \\
+& \quad \lambda \ge 0
+\end{align*}
+$$
+
+**Cost.** Each task $k$ asks its Jacobian $J_k$ to produce the acceleration $a_k^\star$ of a critically damped spring toward its target, $a_k^\star = \kappa_k e_k - 2\sqrt{\kappa_k}\, J_k \alpha - \dot J_k \alpha$, where $e_k$ is the target minus the current value and $\kappa_k$ the stiffness. For the posture task, $J_k = S$ selects the 53 joints, $e_k = q_j^\star - q_j$ and $\dot J_k = 0$. Tasks adds $\epsilon = 10^{-4}$ to every diagonal entry of the Hessian below $10^{-4}$; here those are exactly the $\lambda$ entries, so the split of each contact force among its generators is nearly free.
+
+| task $k$ | dim | $J_k$ | target | $\kappa_k$ | $w_k$ |
+|---|---:|---|---|---:|---:|
+| posture | 53 | $S$ | the initial posture (knees and elbows bent) | 1 | 10 |
+| CoM | 3 | CoM Jacobian | sways over each foot in turn (0.2 Hz) and squats 5 cm (0.1 Hz) | 10 | 1000 |
+| right, left hand | 3 + 3 | position Jacobian of each wrist link | reach 30 cm forward and 20 cm up over 2 s, then trace 8 cm circles (0.5 Hz) | 10 | 500 each |
+| chest | 3 | angular Jacobian of `Chest_Link2` | the initial orientation (upright) | 10 | 100 |
+
+**Constraints.**
+
+* **Contacts (12 equalities):** $J_c$ stacks the 6D Jacobians of both soles. The right-hand side cancels the soles' current velocity within one step, so the feet stay fixed on the ground.
+* **Dynamics and torque limits (59 two-sided rows):** $M$ is the joint-space inertia matrix, $N$ the Coriolis and gravity terms, and $J_\lambda^T \lambda = \sum_p J_p^T G_p \lambda_p$ the joint torques produced by the contact forces: $J_p$ is the translational Jacobian of sole corner $p$, and the 4 columns of $G_p \in \mathbb{R}^{3 \times 4}$ span a pyramid inscribed in the friction cone ($\mu = 0.7$). The 53 actuated rows are bounded by the URDF torque limits; the 6 base rows have $\tau_{\min} = \tau_{\max} = 0$, because the base is unactuated.
+* **Joint limits (53 two-sided bounds):** $\dot\alpha_{j,\min} = (-v_{\max} - \alpha_j)/\Delta t$ and $\dot\alpha_{j,\max} = (v_{\max} - \alpha_j)/\Delta t$ keep each joint within its velocity limit after one step. Within 10% of its range from a position limit, a velocity damper tightens the bound so the joint slows to rest 1% of its range before the limit. The base accelerations are unbounded.
+* **Contact forces (32 bounds):** $\lambda \ge 0$ keeps each contact force inside its friction pyramid and pushing, not pulling.
+
 ### Forward solve, one QP per control step
 
 "× QLD" is the median time relative to standalone eigen-qld (359 µs), measured under the same conditions. The control period is 2 ms.
